@@ -87,7 +87,7 @@
           "name": "BETTERCALLCLAUDE_WHATSAPP_PROVIDER"
         },
         {
-          "description": "Path to Baileys auth state directory (default: data/baileys-auth)",
+          "description": "Baileys auth state directory. Relative paths resolve inside the state directory (default: <state dir>/baileys-auth)",
           "isRequired": false,
           "format": "string",
           "isSecret": false,
@@ -99,6 +99,48 @@
           "format": "string",
           "isSecret": false,
           "name": "BETTERCALLCLAUDE_WHATSAPP_CHAT_HISTORY_SIZE"
+        },
+        {
+          "description": "Directory for the WhatsApp session, daemon control token, pid file and log (default: ~/.better-call-claude, or $XDG_STATE_HOME/better-call-claude)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "BETTERCALLCLAUDE_STATE_DIR"
+        },
+        {
+          "description": "Public base URL for provider webhooks. Set this to use your own tunnel and skip Tailscale entirely",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "BETTERCALLCLAUDE_PUBLIC_URL"
+        },
+        {
+          "description": "Set to 'false' to disable provider webhook signature verification. Verification is on by default whenever the signing key is available",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "BETTERCALLCLAUDE_VERIFY_WEBHOOKS"
+        },
+        {
+          "description": "Telnyx Call Control App id used when dialling out (default: the value of BETTERCALLCLAUDE_PHONE_ACCOUNT_SID)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "BETTERCALLCLAUDE_TELNYX_CONNECTION_ID"
+        },
+        {
+          "description": "Telnyx messaging profile id used for WhatsApp sends (default: the value of BETTERCALLCLAUDE_PHONE_ACCOUNT_SID)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "BETTERCALLCLAUDE_TELNYX_MESSAGING_PROFILE_ID"
+        },
+        {
+          "description": "Shut the background daemon down after this many idle milliseconds. 0 (the default) keeps it running so inbound calls and messages keep arriving",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "BETTERCALLCLAUDE_DAEMON_IDLE_TIMEOUT_MS"
         }
       ]
     }

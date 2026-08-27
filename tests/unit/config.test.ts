@@ -94,10 +94,17 @@ describe("config", () => {
       expect(config.whatsappChatHistorySize).toBe(100);
     });
 
-    it("NaN env value results in NaN", () => {
+    it("falls back to the default when the env value is not a number", () => {
+      // A NaN history size silently disabled history trimming.
       process.env.BETTERCALLCLAUDE_WHATSAPP_CHAT_HISTORY_SIZE = "not-a-number";
       const config = loadConfig();
-      expect(config.whatsappChatHistorySize).toBeNaN();
+      expect(config.whatsappChatHistorySize).toBe(50);
+    });
+
+    it("falls back to the default port when the env value is not a number", () => {
+      process.env.BETTERCALLCLAUDE_PORT = "not-a-number";
+      const config = loadConfig();
+      expect(config.port).toBe(3333);
     });
   });
 

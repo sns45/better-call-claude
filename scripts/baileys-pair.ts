@@ -2,17 +2,21 @@
 /**
  * Baileys Pairing Script
  * Run this standalone to scan the QR code and establish a WhatsApp session.
- * The session is saved to data/baileys-auth/ and reused by the MCP server.
+ * The session is saved under the per-user state directory (~/.better-call-claude
+ * by default) and reused by the daemon.
  *
- * IMPORTANT: Must run with Node.js (not Bun) — Bun's WebSocket doesn't support
+ * IMPORTANT: Must run with Node.js (not Bun) because Bun's WebSocket doesn't support
  * the 'upgrade' event that Baileys needs for the initial QR handshake.
  *
  * Usage: npx tsx scripts/baileys-pair.ts
  */
 
 import { BaileysClient } from "../src/baileys.js";
+import { loadConfig } from "../src/config.js";
 
-const authDir = process.env.BETTERCALLCLAUDE_BAILEYS_AUTH_DIR || "data/baileys-auth";
+// Resolved through loadConfig so the script and the daemon can never disagree
+// about where the session lives.
+const authDir = loadConfig().baileysAuthDir;
 
 console.log("=== Baileys WhatsApp Pairing ===");
 console.log(`Auth directory: ${authDir}`);
@@ -30,7 +34,7 @@ try {
   await new Promise((r) => setTimeout(r, 2000));
   console.log("");
   console.log("Paired successfully! Session saved.");
-  console.log("You can now restart Claude Code — Baileys will connect automatically without QR.");
+  console.log("Restart the daemon to pick it up: better-call-claude --stop");
   client.disconnect();
   process.exit(0);
 } catch (err) {

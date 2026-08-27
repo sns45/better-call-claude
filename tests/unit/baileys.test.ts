@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { toJid, fromJid, extractMessageText } from "../../src/baileys";
 import { loadConfig, validateConfig, type AppConfig } from "../../src/config";
+import { isAbsolute, join } from "path";
+import { stateDir } from "../../src/paths";
 
 describe("baileys", () => {
   describe("toJid", () => {
@@ -128,7 +130,10 @@ describe("config - baileys mode", () => {
 
   it("loads baileysAuthDir with default", () => {
     const config = loadConfig();
-    expect(config.baileysAuthDir).toBe("data/baileys-auth");
+    // Must be absolute: a relative default would create a data/ directory in
+    // whichever project Claude Code happened to launch the MCP shim from.
+    expect(isAbsolute(config.baileysAuthDir)).toBe(true);
+    expect(config.baileysAuthDir).toBe(join(stateDir(), "baileys-auth"));
   });
 
   it("loads custom baileysAuthDir from env", () => {

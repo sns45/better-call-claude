@@ -196,3 +196,49 @@ describe("MessagingManager", () => {
     });
   });
 });
+
+describe("MessagingManager — phone number normalization", () => {
+  /**
+   * The old implementation prefixed "+1" to every number lacking a "+",
+   * which corrupted international numbers (919876543210 -> +1919876543210).
+   */
+  function normalize(input: string, config: Record<string, unknown> = {}): string {
+    const manager = new MessagingManager({
+      phoneProvider: "twilio",
+      phoneAccountSid: "AC",
+      phoneAuthToken: "token",
+      phoneNumber: "+15551234567",
+      ...config,
+    } as any);
+    return (manager as any).normalizePhoneNumber(input);
+  }
+
+  it("leaves an E.164 number untouched", () => {
+    expect(normalize("+919876543210")).toBe("+919876543210");
+    expect(normalize("+15551234567")).toBe("+15551234567");
+  });
+
+  it("strips formatting from an E.164 number", () => {
+    expect(normalize("+1 (555) 123-4567")).toBe("+15551234567");
+  });
+
+  it("does not prefix +1 onto an international number", () => {
+    expect(normalize("919876543210")).toBe("+919876543210");
+  });
+
+  it("converts the 00 international prefix", () => {
+    expect(normalize("00919876543210")).toBe("+919876543210");
+  });
+
+  it("applies the default country code to a bare national number", () => {
+    expect(normalize("5551234567")).toBe("+15551234567");
+  });
+
+  it("honours a configured default country code", () => {
+    expect(normalize("9876543210", { defaultCountryCode: "91" })).toBe("+919876543210");
+  });
+
+  it("drops a whatsapp: scheme prefix", () => {
+    expect(normalize("whatsapp:+919876543210")).toBe("+919876543210");
+  });
+});

@@ -34,7 +34,7 @@ function createMockSpawnChild(opts?: { exitCode?: number; stdout?: string; stder
   return child;
 }
 
-// Mock exec (callback-style, to work with promisify)
+// Mock execFile (callback-style, to work with promisify)
 const mockExec = (...args: any[]) => {
   const callback = args[args.length - 1];
   const r = execResponses[execCallIndex] || execResponses[execResponses.length - 1] || { stdout: "" };
@@ -67,6 +67,8 @@ const mockSpawn = (...args: any[]) => {
 };
 
 mock.module("child_process", () => ({
+  // TransportManager uses execFile (no shell) rather than exec.
+  execFile: mockExec,
   exec: mockExec,
   spawn: mockSpawn,
 }));
@@ -100,7 +102,7 @@ describe("TransportManager", () => {
         { error: notFound }, // /usr/bin/tailscale version
       ];
 
-      await expect(transport.start(3333)).rejects.toThrow("Tailscale installation required");
+      await expect(transport.start(3333)).rejects.toThrow("Tailscale is not installed");
     });
   });
 
@@ -108,7 +110,7 @@ describe("TransportManager", () => {
   // checkTailscaleStatus — installed but not running
   // ================================================================
   describe("checkTailscaleStatus — installed but not running", () => {
-    it("start() detects not-running and attempts auth, then fails", async () => {
+    it("start() fails without attempting an interactive login", async () => {
       execResponses = [
         { stdout: "/usr/local/bin/tailscale" }, // which → installed
         { error: new Error("connection refused") }, // tailscale status --json → not running
@@ -130,7 +132,7 @@ describe("TransportManager", () => {
   // checkTailscaleStatus — NeedsLogin
   // ================================================================
   describe("checkTailscaleStatus — running, NeedsLogin", () => {
-    it("start() detects NeedsLogin and fails after auth fails", async () => {
+    it("start() fails when tailscale reports NeedsLogin", async () => {
       execResponses = [
         { stdout: "/usr/local/bin/tailscale" }, // which
         { error: new Error("NeedsLogin") }, // tailscale status --json → NeedsLogin
@@ -183,7 +185,7 @@ describe("TransportManager", () => {
         { error: new Error("policy does not allow funnel") }, // funnel status → policy error
       ];
 
-      await expect(transport.start(3333)).rejects.toThrow("Tailscale Funnel not enabled");
+      await expect(transport.start(3333)).rejects.toThrow(/Funnel/);
     });
   });
 

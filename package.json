@@ -21,12 +21,16 @@
     "prepublishOnly": "npm run build",
     "baileys:pair": "npx tsx scripts/baileys-pair.ts",
     "test": "bun test",
-    "test:unit": "bun test tests/unit",
-    "test:integration": "bun test tests/integration"
+    "test:unit": "bun test unit/",
+    "test:integration": "bun test integration/",
+    "typecheck": "tsc --noEmit",
+    "tools:sync": "bun run scripts/generate-tools-json.ts",
+    "daemon": "bun run src/index.ts --daemon"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
     "hono": "^4.6.0",
+    "@hono/node-server": "^1.19.8",
     "openai": "^4.77.0",
     "telnyx": "^5.0.0",
     "@whiskeysockets/baileys": "^6.7.0",

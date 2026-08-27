@@ -1,11 +1,33 @@
 /**
  * Phone Call Manager
- * Handles phone calls via Telnyx (primary) or Twilio
+ * Handles phone calls via Telnyx (Call Control) or Twilio (TwiML)
  * Integrates with OpenAI for TTS/STT
+ *
+ * The two providers are genuinely different protocols and are treated as such:
+ *   - Twilio  : the webhook *response body* drives the call (TwiML).
+ *   - Telnyx  : webhooks are notifications; the call is driven by REST commands
+ *               issued through the Telnyx SDK. Returning TwiML to Telnyx does
+ *               nothing at all.
  */
 
 import Telnyx from "telnyx";
-import OpenAI from "openai";
+import OpenAI, { toFile } from "openai";
+
+/** Languages the Telnyx speak/gather commands accept. */
+const TELNYX_LANGUAGES = [
+  "arb", "cmn-CN", "cy-GB", "da-DK", "de-DE", "en-AU", "en-GB", "en-GB-WLS",
+  "en-IN", "en-US", "es-ES", "es-MX", "es-US", "fr-CA", "fr-FR", "hi-IN",
+  "is-IS", "it-IT", "ja-JP", "ko-KR", "nb-NO", "nl-NL", "pl-PL", "pt-BR",
+  "pt-PT", "ro-RO", "ru-RU", "sv-SE", "tr-TR",
+] as const;
+
+export type TelnyxLanguage = (typeof TELNYX_LANGUAGES)[number];
+
+export function normalizeTelnyxLanguage(value: string | undefined): TelnyxLanguage {
+  return (TELNYX_LANGUAGES as readonly string[]).includes(value ?? "")
+    ? (value as TelnyxLanguage)
+    : "en-US";
+}
 
 export interface PhoneCallConfig {
   phoneProvider: "telnyx" | "twilio";
@@ -15,6 +37,9 @@ export interface PhoneCallConfig {
   openaiApiKey: string;
   ttsVoice: string;
   telnyxVoice?: string;
+  telnyxLanguage?: string;
+  /** Telnyx Call Control App id. Falls back to phoneAccountSid. */
+  telnyxConnectionId?: string;
   sttSilenceDurationMs: number;
 }
 
@@ -38,19 +63,42 @@ export class PhoneCallManager {
   private config: PhoneCallConfig;
   private telnyx: Telnyx | null = null;
   private openai: OpenAI;
+  /**
+   * Telnyx dials asynchronously and cannot carry a greeting in the dial
+   * command, so outbound greetings are held here until `call.answered` arrives.
+   */
+  private pendingGreetings: Map<string, string> = new Map();
 
   constructor(config: PhoneCallConfig) {
     this.config = config;
 
-    // Initialize OpenAI
     this.openai = new OpenAI({
       apiKey: config.openaiApiKey,
     });
 
-    // Initialize Telnyx if it's the provider
     if (config.phoneProvider === "telnyx") {
-      this.telnyx = new Telnyx(config.phoneAuthToken);
+      // Telnyx v5 takes an options object; passing a bare string silently
+      // produced a client with no credentials on older code.
+      this.telnyx = new Telnyx({ apiKey: config.phoneAuthToken });
     }
+  }
+
+  /** True when the provider is driven by TwiML webhook responses (Twilio only). */
+  usesTwiml(): boolean {
+    return this.config.phoneProvider === "twilio";
+  }
+
+  private requireTelnyx(): Telnyx {
+    if (!this.telnyx) throw new Error("Telnyx client not initialized");
+    return this.telnyx;
+  }
+
+  private get telnyxVoice(): string {
+    return this.config.telnyxVoice || "female";
+  }
+
+  private get telnyxLanguage(): TelnyxLanguage {
+    return normalizeTelnyxLanguage(this.config.telnyxLanguage);
   }
 
   /**
@@ -75,16 +123,20 @@ export class PhoneCallManager {
     to: string,
     message: string,
     statusUrl: string,
-    gatherUrl: string
+    _gatherUrl: string
   ): Promise<string> {
-    if (!this.telnyx) {
-      throw new Error("Telnyx client not initialized");
+    const telnyx = this.requireTelnyx();
+    const connectionId = this.config.telnyxConnectionId || this.config.phoneAccountSid;
+
+    if (!connectionId) {
+      throw new Error(
+        "Telnyx requires a Call Control App id. Set BETTERCALLCLAUDE_TELNYX_CONNECTION_ID."
+      );
     }
 
     try {
-      // Create a call using Telnyx Call Control
-      const response = await this.telnyx.calls.create({
-        connection_id: this.config.phoneAccountSid,
+      const response = await telnyx.calls.dial({
+        connection_id: connectionId,
         to,
         from: this.config.phoneNumber,
         answering_machine_detection: "detect",
@@ -96,9 +148,10 @@ export class PhoneCallManager {
         throw new Error("No call_control_id returned from Telnyx");
       }
 
-      console.error(`[PhoneCall] Telnyx call created: ${callControlId}`);
+      // Telnyx cannot speak during dial. Hold the greeting until call.answered.
+      this.pendingGreetings.set(callControlId, message);
+      console.error(`[PhoneCall] Telnyx call created: ${callControlId} (greeting queued)`);
 
-      // The message will be spoken when the call is answered via webhook
       return callControlId;
     } catch (error) {
       console.error("[PhoneCall] Telnyx call error:", error);
@@ -112,7 +165,6 @@ export class PhoneCallManager {
     statusUrl: string,
     gatherUrl: string
   ): Promise<string> {
-    // Twilio uses REST API
     const auth = Buffer.from(
       `${this.config.phoneAccountSid}:${this.config.phoneAuthToken}`
     ).toString("base64");
@@ -141,9 +193,49 @@ export class PhoneCallManager {
       throw new Error(`Twilio call failed: ${error}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as { sid: string };
     console.error(`[PhoneCall] Twilio call created: ${data.sid}`);
     return data.sid;
+  }
+
+  /**
+   * Answer a ringing inbound Telnyx call.
+   * Twilio answers implicitly by returning TwiML, so this is a no-op there.
+   */
+  async answerCall(providerCallId: string, greeting?: string): Promise<void> {
+    if (this.config.phoneProvider !== "telnyx") return;
+
+    const telnyx = this.requireTelnyx();
+    if (greeting) this.pendingGreetings.set(providerCallId, greeting);
+
+    await telnyx.calls.actions.answer(providerCallId, {});
+    console.error(`[PhoneCall] Answered Telnyx call ${providerCallId}`);
+  }
+
+  /**
+   * Drive a Telnyx call once it has been answered: speak the queued greeting
+   * and start listening. Safe to call more than once for the same call.
+   */
+  async onCallAnswered(providerCallId: string): Promise<void> {
+    if (this.config.phoneProvider !== "telnyx") return;
+
+    const greeting = this.pendingGreetings.get(providerCallId);
+    this.pendingGreetings.delete(providerCallId);
+
+    if (greeting) {
+      await this.speakToCall(providerCallId, greeting, true);
+    } else {
+      await this.startTelnyxListening(providerCallId);
+    }
+  }
+
+  /** Discard a queued greeting, e.g. when the call failed before answering. */
+  clearPendingGreeting(providerCallId: string): void {
+    this.pendingGreetings.delete(providerCallId);
+  }
+
+  hasPendingGreeting(providerCallId: string): boolean {
+    return this.pendingGreetings.has(providerCallId);
   }
 
   /**
@@ -170,37 +262,55 @@ export class PhoneCallManager {
     message: string,
     waitForResponse: boolean
   ): Promise<void> {
-    if (!this.telnyx) {
-      throw new Error("Telnyx client not initialized");
-    }
+    const telnyx = this.requireTelnyx();
 
     try {
-      // Use Telnyx TTS or generate audio via OpenAI
-      // For now, use Telnyx's built-in TTS
-      await this.telnyx.calls.speak({
-        call_control_id: callControlId,
-        payload: message,
-        voice: this.config.telnyxVoice || "female",
-        language: "en-US",
-      });
-
-      console.error(`[PhoneCall] Spoke to Telnyx call ${callControlId}`);
-
       if (waitForResponse) {
-        // Start gathering speech input
-        await this.telnyx.calls.gather_using_speak({
-          call_control_id: callControlId,
-          payload: "", // Empty payload since we just spoke
-          voice: "female",
-          language: "en-US",
+        // One command speaks the prompt and collects DTMF, so the caller can
+        // press # to hand control back. Speech arrives separately via
+        // transcription webhooks.
+        await telnyx.calls.actions.gatherUsingSpeak(callControlId, {
+          payload: message,
+          voice: this.telnyxVoice,
+          language: this.telnyxLanguage,
           minimum_digits: 1,
           maximum_digits: 128,
+          terminating_digit: "#",
           timeout_millis: this.config.sttSilenceDurationMs,
         });
+        await this.startTelnyxListening(callControlId);
+      } else {
+        await telnyx.calls.actions.speak(callControlId, {
+          payload: message,
+          voice: this.telnyxVoice,
+          language: this.telnyxLanguage,
+        });
       }
+
+      console.error(`[PhoneCall] Spoke to Telnyx call ${callControlId}`);
     } catch (error) {
       console.error("[PhoneCall] Telnyx speak error:", error);
       throw error;
+    }
+  }
+
+  /**
+   * Start Telnyx real-time transcription so spoken replies reach the
+   * call.transcription webhook. Failures are non-fatal: DTMF still works.
+   */
+  private async startTelnyxListening(callControlId: string): Promise<void> {
+    const telnyx = this.requireTelnyx();
+    try {
+      await telnyx.calls.actions.startTranscription(callControlId, {
+        transcription_engine: "Telnyx",
+        transcription_tracks: "inbound",
+      });
+    } catch (error) {
+      console.error(
+        `[PhoneCall] Telnyx transcription unavailable for ${callControlId}: ${
+          error instanceof Error ? error.message : error
+        }`
+      );
     }
   }
 
@@ -218,7 +328,6 @@ export class PhoneCallManager {
       `${this.config.phoneAccountSid}:${this.config.phoneAuthToken}`
     ).toString("base64");
 
-    // Generate appropriate TwiML
     let twiml: string;
     if (waitForResponse && gatherUrl) {
       twiml = this.generateGatherTwiML(message, gatherUrl);
@@ -226,7 +335,6 @@ export class PhoneCallManager {
       twiml = this.generateSayTwiML(message);
     }
 
-    // Use Twilio's call modify API to inject new TwiML
     const response = await fetch(
       `https://api.twilio.com/2010-04-01/Accounts/${this.config.phoneAccountSid}/Calls/${callSid}.json`,
       {
@@ -254,6 +362,7 @@ export class PhoneCallManager {
    */
   async endCall(providerCallId: string): Promise<void> {
     console.error(`[PhoneCall] Ending call ${providerCallId}`);
+    this.pendingGreetings.delete(providerCallId);
 
     if (this.config.phoneProvider === "telnyx") {
       await this.endTelnyxCall(providerCallId);
@@ -263,14 +372,10 @@ export class PhoneCallManager {
   }
 
   private async endTelnyxCall(callControlId: string): Promise<void> {
-    if (!this.telnyx) {
-      throw new Error("Telnyx client not initialized");
-    }
+    const telnyx = this.requireTelnyx();
 
     try {
-      await this.telnyx.calls.hangup({
-        call_control_id: callControlId,
-      });
+      await telnyx.calls.actions.hangup(callControlId, {});
       console.error(`[PhoneCall] Telnyx call ${callControlId} ended`);
     } catch (error) {
       console.error("[PhoneCall] Telnyx hangup error:", error);
@@ -374,12 +479,33 @@ export class PhoneCallManager {
   private parseTelnyxSpeechResult(body: any): SpeechResult {
     const payload = body?.data?.payload || {};
 
-    // Telnyx returns transcription in gather events
-    const transcript = payload?.digits || payload?.speech?.transcript || null;
+    // Telnyx delivers spoken input on call.transcription and keypresses on
+    // call.gather.ended. A trailing "#" is the terminating digit, not content.
+    const transcriptionData = payload.transcription_data || {};
+
+    // Telnyx streams interim results before the final one. Acting on an interim
+    // transcript would spawn a task from half a sentence.
+    if (transcriptionData.is_final === false) {
+      return { transcript: null };
+    }
+
+    const spoken: string | null =
+      transcriptionData.transcript ?? payload.speech?.transcript ?? null;
+
+    if (spoken && spoken.trim()) {
+      const confidence =
+        typeof transcriptionData.confidence === "number"
+          ? transcriptionData.confidence
+          : payload.speech?.confidence;
+      return { transcript: spoken.trim(), confidence };
+    }
+
+    const digits: string | null = payload.digits ?? null;
+    const cleanedDigits = digits ? digits.replace(/#+$/, "") : "";
 
     return {
-      transcript,
-      confidence: payload?.speech?.confidence,
+      transcript: cleanedDigits || null,
+      confidence: payload.speech?.confidence,
     };
   }
 
@@ -542,8 +668,8 @@ export class PhoneCallManager {
    * Speech to Text using OpenAI Whisper
    */
   async speechToText(audioBuffer: Buffer): Promise<string> {
-    // Create a File-like object from the buffer
-    const file = new File([audioBuffer], "audio.mp3", { type: "audio/mpeg" });
+    // toFile handles the Buffer -> Uploadable conversion the SDK expects.
+    const file = await toFile(audioBuffer, "audio.mp3", { type: "audio/mpeg" });
 
     const response = await this.openai.audio.transcriptions.create({
       model: "whisper-1",
