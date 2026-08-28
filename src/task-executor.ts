@@ -26,11 +26,24 @@ export interface TaskContext {
 export class TaskExecutor {
   private executions: Map<string, TaskExecution> = new Map();
   private apiBaseUrl: string;
+  /** Bearer token the spawned session needs to reach the daemon's /api routes. */
+  private authToken: string;
   // Map callback conversation IDs to original conversation IDs for context
   private callbackLinks: Map<string, string> = new Map();
 
-  constructor(apiBaseUrl: string) {
+  constructor(apiBaseUrl: string, authToken = "") {
     this.apiBaseUrl = apiBaseUrl;
+    this.authToken = authToken;
+  }
+
+  /** Authorization line for multi-line curl examples in the prompt. */
+  private get authHeader(): string {
+    return this.authToken ? `  -H "Authorization: Bearer ${this.authToken}" \\\n` : "";
+  }
+
+  /** Inline Authorization flag for single-line curl examples. */
+  private get authFlag(): string {
+    return this.authToken ? `-H "Authorization: Bearer ${this.authToken}" ` : "";
   }
 
   /**
@@ -141,7 +154,7 @@ Use the WhatsApp endpoint to respond - do NOT use voice endpoints.
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/whatsapp \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "Your message here"}'
+${this.authHeader}  -d '{"message": "Your message here"}'
 \`\`\`
 
 DO NOT use /api/ask or /api/say (those are for voice calls).
@@ -158,7 +171,7 @@ Use the SMS endpoint to respond - do NOT use voice endpoints.
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/sms \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "Your message here"}'
+${this.authHeader}  -d '{"message": "Your message here"}'
 \`\`\`
 
 DO NOT use /api/ask or /api/say (those are for voice calls).
@@ -173,7 +186,7 @@ You can communicate with the user via these HTTP endpoints. Use curl to call the
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/ask/${conversationId} \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "What tech stack would you like?"}'
+${this.authHeader}  -d '{"message": "What tech stack would you like?"}'
 \`\`\`
 Returns JSON: {"response": "user's spoken answer"}
 
@@ -181,20 +194,20 @@ Returns JSON: {"response": "user's spoken answer"}
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/say/${conversationId} \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "Working on it, this might take a minute..."}'
+${this.authHeader}  -d '{"message": "Working on it, this might take a minute..."}'
 \`\`\`
 
 ### Report completion (REQUIRED when done):
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/complete/${conversationId} \\
   -H "Content-Type: application/json" \\
-  -d '{"summary": "Created todo app in ./todo-app with React frontend and Hono backend"}'
+${this.authHeader}  -d '{"summary": "Created todo app in ./todo-app with React frontend and Hono backend"}'
 \`\`\`
 This will speak to user if still on call, or call them back if they hung up.
 
 ### Check if user is still on call:
 \`\`\`bash
-curl -s ${this.apiBaseUrl}/api/status/${conversationId}
+curl -s ${this.authFlag}${this.apiBaseUrl}/api/status/${conversationId}
 \`\`\`
 `;
 
@@ -203,21 +216,21 @@ curl -s ${this.apiBaseUrl}/api/status/${conversationId}
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/sms \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "Here is the URL: https://example.com"}'
+${this.authHeader}  -d '{"message": "Here is the URL: https://example.com"}'
 \`\`\`
 
 ### Send WhatsApp to user:
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/whatsapp \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "Here is the URL: https://example.com"}'
+${this.authHeader}  -d '{"message": "Here is the URL: https://example.com"}'
 \`\`\`
 
 ### Wait for WhatsApp message (blocking - keeps session alive):
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/whatsapp-wait \\
   -H "Content-Type: application/json" \\
-  -d '{"timeout_ms": 300000}'
+${this.authHeader}  -d '{"timeout_ms": 300000}'
 \`\`\`
 Returns: {"message": "user's WhatsApp message", "received": true}
 Or on timeout: {"message": null, "received": false, "reason": "timeout"}
@@ -225,13 +238,13 @@ Or on timeout: {"message": null, "received": false, "reason": "timeout"}
 Use this in a loop to continuously listen for WhatsApp messages:
 \`\`\`bash
 while true; do
-  response=$(curl -s -X POST ${this.apiBaseUrl}/api/whatsapp-wait -H "Content-Type: application/json" -d '{"timeout_ms": 300000}')
+  response=$(curl -s -X POST ${this.apiBaseUrl}/api/whatsapp-wait ${this.authFlag}-H "Content-Type: application/json" -d '{"timeout_ms": 300000}')
   received=$(echo "$response" | jq -r '.received')
   if [ "$received" = "true" ]; then
     message=$(echo "$response" | jq -r '.message')
     # Process the message and respond
     # ... do work based on message ...
-    curl -s -X POST ${this.apiBaseUrl}/api/whatsapp -H "Content-Type: application/json" -d "{\"message\": \"Done!\"}"
+    curl -s -X POST ${this.apiBaseUrl}/api/whatsapp ${this.authFlag}-H "Content-Type: application/json" -d "{\"message\": \"Done!\"}"
   fi
 done
 \`\`\`

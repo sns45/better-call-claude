@@ -46,13 +46,22 @@ export class ConversationManager {
   private conversations: Map<string, Conversation> = new Map();
   private inboundWaiters: Array<{
     resolve: (conversation: Conversation | null) => void;
-    timeout: Timer;
-    channel?: ChannelType;
+    timeout: ReturnType<typeof setTimeout>;
+    channels?: ChannelType[];
   }> = [];
   private responseWaiters: Map<
     string,
-    { resolve: (response: string | null) => void; timeout: Timer }
+    { resolve: (response: string | null) => void; timeout: ReturnType<typeof setTimeout> }
   > = new Map();
+
+  /** Normalize the optional channel filter into a concrete list, or undefined for "any". */
+  private static toChannelList(
+    channel?: ChannelType | ChannelType[]
+  ): ChannelType[] | undefined {
+    if (channel === undefined) return undefined;
+    const list = Array.isArray(channel) ? channel : [channel];
+    return list.length > 0 ? list : undefined;
+  }
 
   /**
    * Create a new conversation record
@@ -134,6 +143,20 @@ export class ConversationManager {
   }
 
   /**
+   * Attach the provider's id once an asynchronous dial returns it.
+   * Outbound calls are recorded before the provider replies, so the record
+   * starts with an empty provider id that must be filled in.
+   */
+  setProviderConversationId(id: string, providerConversationId: string): void {
+    const conversation = this.conversations.get(id);
+    if (!conversation) {
+      console.warn(`[Conversation] Conversation ${id} not found for provider id update`);
+      return;
+    }
+    conversation.providerConversationId = providerConversationId;
+  }
+
+  /**
    * Update conversation state
    */
   updateState(id: string, state: ConversationState): void {
@@ -192,13 +215,14 @@ export class ConversationManager {
    * Get a pending inbound conversation (has message but no response yet)
    * Optionally filter by channel
    */
-  getPendingInbound(channel?: ChannelType): Conversation | null {
+  getPendingInbound(channel?: ChannelType | ChannelType[]): Conversation | null {
+    const channels = ConversationManager.toChannelList(channel);
     for (const conversation of this.conversations.values()) {
       if (
         conversation.direction === ConversationDirection.INBOUND &&
         conversation.state === ConversationState.PENDING_RESPONSE &&
         conversation.messages.length > 0 &&
-        (channel === undefined || conversation.channel === channel)
+        (channels === undefined || channels.includes(conversation.channel))
       ) {
         return conversation;
       }
@@ -210,9 +234,14 @@ export class ConversationManager {
    * Wait for an inbound conversation with a message
    * Optionally filter by channel
    */
-  waitForInbound(timeoutMs: number, channel?: ChannelType): Promise<Conversation | null> {
+  waitForInbound(
+    timeoutMs: number,
+    channel?: ChannelType | ChannelType[]
+  ): Promise<Conversation | null> {
+    const channels = ConversationManager.toChannelList(channel);
+
     // First check if there's already a pending conversation
-    const pending = this.getPendingInbound(channel);
+    const pending = this.getPendingInbound(channels);
     if (pending) {
       return Promise.resolve(pending);
     }
@@ -226,8 +255,9 @@ export class ConversationManager {
         }
         resolve(null);
       }, timeoutMs);
+      timeout.unref?.();
 
-      this.inboundWaiters.push({ resolve, timeout, channel });
+      this.inboundWaiters.push({ resolve, timeout, channels });
     });
   }
 
@@ -237,7 +267,7 @@ export class ConversationManager {
   private notifyInboundWaiters(conversation: Conversation): void {
     // Find a waiter that matches the channel (or any channel)
     const waiterIndex = this.inboundWaiters.findIndex(
-      (w) => w.channel === undefined || w.channel === conversation.channel
+      (w) => w.channels === undefined || w.channels.includes(conversation.channel)
     );
 
     if (waiterIndex !== -1) {
@@ -256,10 +286,26 @@ export class ConversationManager {
       return Promise.resolve(null);
     }
 
-    // Check if there's already a user response we haven't processed
-    const lastMessage = conversation.messages[conversation.messages.length - 1];
-    if (lastMessage?.role === "user") {
-      return Promise.resolve(lastMessage.content);
+    // A user message only counts as "already answered" when it arrived after
+    // our most recent assistant message. Comparing against the last message
+    // alone replayed the same stale reply on every subsequent call.
+    const lastAssistantIndex = conversation.messages.findLastIndex(
+      (m) => m.role === "assistant"
+    );
+    const freshReply = conversation.messages
+      .slice(lastAssistantIndex + 1)
+      .find((m) => m.role === "user");
+    if (freshReply) {
+      return Promise.resolve(freshReply.content);
+    }
+
+    // Only one waiter per conversation: replace any earlier one rather than
+    // silently dropping it, so its caller isn't left hanging until timeout.
+    const previous = this.responseWaiters.get(conversationId);
+    if (previous) {
+      clearTimeout(previous.timeout);
+      previous.resolve(null);
+      this.responseWaiters.delete(conversationId);
     }
 
     return new Promise((resolve) => {
@@ -267,6 +313,7 @@ export class ConversationManager {
         this.responseWaiters.delete(conversationId);
         resolve(null);
       }, timeoutMs);
+      timeout.unref?.();
 
       this.responseWaiters.set(conversationId, { resolve, timeout });
     });
@@ -275,11 +322,12 @@ export class ConversationManager {
   /**
    * Get all active conversations, optionally filtered by channel
    */
-  getActiveConversations(channel?: ChannelType): Conversation[] {
+  getActiveConversations(channel?: ChannelType | ChannelType[]): Conversation[] {
+    const channels = ConversationManager.toChannelList(channel);
     return Array.from(this.conversations.values()).filter(
       (conv) =>
         conv.state !== ConversationState.ENDED &&
-        (channel === undefined || conv.channel === channel)
+        (channels === undefined || channels.includes(conv.channel))
     );
   }
 

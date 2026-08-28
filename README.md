@@ -29,7 +29,8 @@
 - **📱 WhatsApp** - Full WhatsApp Business integration
 - **🔄 Cross-channel context** - Start on voice, continue on WhatsApp seamlessly
 - **🔗 Persistent sessions** - Claude stays alive listening for WhatsApp messages
-- **🔒 Secure transport** - Tailscale Funnel with guided auto-setup
+- **🔒 Secure transport** - Optional Tailscale Funnel, bring-your-own tunnel, or localhost only
+- **♻️ Stateless MCP server** - A shared background daemon keeps your phone line and WhatsApp session alive across every Claude Code session
 - **🗣️ Natural conversations** - Multi-turn interactions across all channels
 - **🔧 Tool composable** - Claude can use other tools while communicating
 - **⚡ Auto-webhook updates** - Twilio webhooks auto-update when URL changes
@@ -129,7 +130,8 @@ bun run baileys:pair
 3. Scan the QR code
 4. Wait for "Paired successfully!" message
 
-Your session is saved in `data/baileys-auth/` — you won't need to scan again.
+Your session is saved in `~/.better-call-claude/baileys-auth/`, so you won't need to scan again.
+It lives outside your projects on purpose, so one pairing serves every project you open.
 
 **Step 3: Add to Claude Code** (`~/.claude.json` or `~/.claude/settings.json`):
 
@@ -189,17 +191,19 @@ Voice calls and SMS go through Twilio. WhatsApp goes through Baileys (free).
 
 > **Skip this step** if you're using Baileys-only mode (Option C). Baileys doesn't need webhooks.
 
-Tailscale Funnel provides free, stable public URLs for receiving webhooks from your phone provider.
+Voice and SMS need a public URL for your provider to post webhooks to. You have three options:
 
-> **Why Tailscale?** Free unlimited tunnels, stable URLs (no random subdomains), enterprise-grade security.
->
-> **Path:** Better Call Claude uses `/bcc` path (e.g., `https://your-hostname.ts.net/bcc`) to avoid conflicts with other services.
+| Option | When to use |
+|--------|-------------|
+| **Tailscale Funnel** | Free, stable URLs and no extra account. The default if `tailscale` is installed. |
+| **Your own tunnel** | Set `BETTERCALLCLAUDE_PUBLIC_URL` to any HTTPS URL that forwards to the local port. |
+| **Nothing** | Fine for Baileys-only WhatsApp. Voice/SMS webhooks are simply disabled. |
 
-**First-time setup (automated):**
+> **Path:** Better Call Claude serves under `/bcc` (e.g. `https://your-hostname.ts.net/bcc`) so it can share a tailnet hostname with other services.
 
-When you first start the MCP server, it will guide you through setup:
+**Using Tailscale:**
 
-1. **Install Tailscale** (if not installed):
+1. **Install it:**
    ```bash
    # macOS
    brew install tailscale
@@ -208,11 +212,14 @@ When you first start the MCP server, it will guide you through setup:
    curl -fsSL https://tailscale.com/install.sh | sh
    ```
 
-2. **Authenticate** - The server will auto-run `tailscale up` and open your browser
+2. **Log in:** `tailscale up`
 
-3. **Enable Funnel** - Visit the URL shown in the terminal to enable Funnel on your tailnet (one-time admin step)
+3. **Enable Funnel** on your tailnet (one-time admin step) at <https://login.tailscale.com/admin/acls>:
+   ```json
+   "nodeAttrs": [{ "target": ["autogroup:member"], "attr": ["funnel"] }]
+   ```
 
-That's it! The server handles the rest automatically.
+The daemon runs in the background and never prompts, opens a browser, or launches an app. If Tailscale is missing, logged out, or Funnel is not permitted, it logs what to run and falls back to localhost; WhatsApp over Baileys keeps working either way.
 
 ### 4. Install Better Call Claude
 
@@ -248,7 +255,7 @@ Add to `~/.claude/settings.json`:
 }
 ```
 
-> **Note:** Tailscale setup is automatic on first run. The server will guide you through installation and authentication if needed.
+> **Note:** Tailscale is detected, not configured. Without it, Baileys WhatsApp still works and voice/SMS webhooks are disabled. See [Architecture](#how-it-works) for what runs where.
 
 Restart Claude Code. Done!
 
@@ -273,24 +280,41 @@ Restart Claude Code. Done!
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BETTERCALLCLAUDE_WHATSAPP_PROVIDER` | *(unset)* | Set to `baileys` to enable free WhatsApp |
-| `BETTERCALLCLAUDE_BAILEYS_AUTH_DIR` | `data/baileys-auth` | Session credential directory |
+| `BETTERCALLCLAUDE_BAILEYS_AUTH_DIR` | `<state dir>/baileys-auth` | Session credential directory. Relative paths resolve inside the state directory, never the current project. |
 
 > **Baileys-only mode:** When `WHATSAPP_PROVIDER=baileys` and no Twilio/Telnyx credentials are set, only `USER_PHONE_NUMBER` is required. No Tailscale, no OpenAI key needed.
 
-### Tailscale (Optional)
+### State and daemon
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `BETTERCALLCLAUDE_STATE_DIR` | `~/.better-call-claude` | WhatsApp session, daemon control token, pid file and log. Honours `$XDG_STATE_HOME`. |
+| `BETTERCALLCLAUDE_DAEMON_IDLE_TIMEOUT_MS` | `0` (never) | Stop the daemon after this long with nothing happening. Leave at `0` if you want inbound calls and messages to keep arriving. |
+
+### Tunnel (Optional)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `BETTERCALLCLAUDE_PUBLIC_URL` | *(unset)* | Public base URL for webhooks. Set this to use your own tunnel and skip Tailscale entirely. |
 | `TAILSCALE_HOSTNAME` | auto-detected | Override Tailscale hostname |
+
+### Telnyx (Optional)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `BETTERCALLCLAUDE_TELNYX_CONNECTION_ID` | `PHONE_ACCOUNT_SID` | Call Control App id used when dialling out |
+| `BETTERCALLCLAUDE_TELNYX_MESSAGING_PROFILE_ID` | `PHONE_ACCOUNT_SID` | Messaging profile id used for WhatsApp sends |
+| `BETTERCALLCLAUDE_TELNYX_PUBLIC_KEY` | *(unset)* | Base64 public key from Mission Control. Required to verify Telnyx webhooks. |
 
 ### Optional Variables
 
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BETTERCALLCLAUDE_TTS_VOICE` | `onyx` | OpenAI voice (alloy, echo, fable, onyx, nova, shimmer) |
-| `BETTERCALLCLAUDE_PORT` | `3333` | Local HTTP server port |
+| `BETTERCALLCLAUDE_PORT` | `3333` | Local HTTP server port (also the daemon's identity) |
 | `BETTERCALLCLAUDE_TRANSCRIPT_TIMEOUT_MS` | `180000` | Speech timeout (3 min) |
 | `BETTERCALLCLAUDE_STT_SILENCE_DURATION_MS` | `800` | End-of-speech detection |
+| `BETTERCALLCLAUDE_VERIFY_WEBHOOKS` | *(auto)* | Set to `false` to disable provider signature verification. On by default whenever the signing key is available. |
 
 ---
 
@@ -429,28 +453,58 @@ For testing, you can use Twilio's WhatsApp Sandbox instead of a full WhatsApp Bu
                                            │ webhooks
                                            ▼
                             ┌──────────────────────────────────┐
-                            │     Transport Layer              │
-                            │     (Tailscale Funnel)           │
+                            │  Tunnel (optional)               │
+                            │  Tailscale Funnel, or your own   │
                             └──────────────┬───────────────────┘
                                            │
-                                           ▼
-┌─────────────────┐         ┌──────────────────────────────────┐
-│   Claude Code   │◄──────► │   Better Call Claude MCP Server  │
-│   (your IDE)    │  stdio  │   (local, port 3333)             │
-└─────────────────┘         │                                  │
-                            │   • Voice handling               │
-                            │   • SMS handling                 │
-                            │   • WhatsApp handling            │
-                            │   • Conversation management      │
-                            └──────────────┬───────────────────┘
-                                           │
-                                           ▼
-                            ┌──────────────────────────────────┐
-                            │         OpenAI API               │
-                            │    (Whisper STT + TTS)           │
-                            │    (Voice calls only)            │
-                            └──────────────────────────────────┘
+ Claude Code session A ─┐                  │
+ Claude Code session B ─┤ stdio            │
+ Claude Code session C ─┘                  │
+          │                                │
+          ▼                                ▼
+┌──────────────────────┐  loopback  ┌──────────────────────────────────┐
+│  MCP shim            │───────────>│  Better Call Claude daemon       │
+│  (stateless)         │   HTTP     │  (one per machine, port 3333)    │
+│                      │  + token   │                                  │
+│  • tool listing      │            │  • webhook + task HTTP server    │
+│  • forwards calls    │            │  • Baileys WhatsApp socket       │
+└──────────────────────┘            │  • conversation state            │
+                                    │  • spawned `claude` sessions     │
+                                    └──────────────┬───────────────────┘
+                                                   │
+                                                   ▼
+                                    ┌──────────────────────────────────┐
+                                    │         OpenAI API               │
+                                    │    (Whisper STT + TTS)           │
+                                    │    (Voice calls only)            │
+                                    └──────────────────────────────────┘
 ```
+
+### Why there are two processes
+
+An MCP server is stateless and short-lived: Claude Code starts one per session and
+it dies with its stdio pipe. A phone line is neither. Everything that has to
+outlive a session (the WhatsApp socket, in-flight conversations, the webhook
+listener) lives in the daemon instead. The MCP entrypoint is a thin shim that
+holds no state, binds no port, and forwards each tool call over loopback.
+
+That means several Claude Code windows share one phone line and one WhatsApp
+session, instead of fighting over port 3333 and stealing the WhatsApp connection
+from each other.
+
+The daemon starts itself the first time a tool is called; there is nothing extra
+to run. It keeps running after Claude Code exits so inbound calls and messages
+still reach you.
+
+```bash
+better-call-claude --status   # is it running, and where is its state?
+better-call-claude --stop     # shut it down
+better-call-claude --daemon   # run it in the foreground (to watch the logs)
+```
+
+State lives in `~/.better-call-claude/` (override with `BETTERCALLCLAUDE_STATE_DIR`):
+the WhatsApp session, the daemon log, and the control token. Nothing is ever
+written into the project directory you happen to have open.
 
 ### Communication Flows
 
@@ -516,11 +570,12 @@ await end_call({
 ```
 
 #### `get_call_status`
-Check status of current or recent calls.
+Check the state of a conversation without pulling its whole history.
 
 ```typescript
-const status = await get_call_status({ call_id: callId });
-// { state: "active", duration: 45, transcript: [...] }
+const status = await get_call_status({ conversation_id: conversationId });
+// { conversation_id, channel: "voice", state: "active", direction: "inbound",
+//   duration_seconds: 45, active: true, message_count: 4 }
 ```
 
 ---
@@ -623,20 +678,37 @@ const history = await get_conversation_history({
 
 ## Security Considerations
 
-### Tailscale Funnel Security
+### The public surface
+A tunnel publishes the whole local server, not just the webhook routes. So:
+
+- **Provider webhooks** (`/webhook/*`) verify signatures, real Ed25519 for Telnyx
+  and HMAC-SHA1 for Twilio, and verification is **on by default** whenever the
+  signing key is present. `BETTERCALLCLAUDE_VERIFY_WEBHOOKS=false` is the only
+  way to turn it off, and it is meant for local testing.
+- **Task and control routes** (`/api/*`, `/control/*`) require a bearer token.
+  These are what place calls and send messages, so an unauthenticated request is
+  rejected with `401`. The token is generated on first run and stored at
+  `~/.better-call-claude/daemon-token` with `0600` permissions.
+- **`/health`** is unauthenticated so the shim can discover the daemon, but it
+  returns only a service name, status, version and pid. Conversation counts and
+  WhatsApp diagnostics need the token.
+- The HTTP server binds `127.0.0.1`, not `0.0.0.0`, so nothing on your LAN can
+  reach it directly.
+
+### Tailscale Funnel
 - Funnel creates a public endpoint but traffic routes through Tailscale's secure network
 - Integrates with SSO/SCIM for enterprise use
 - Audit logs available in Tailscale admin console
-- Webhook signatures verified by default
 
 ### General
 - Phone numbers are never logged
-- Call transcripts are ephemeral (cleared on restart)
+- Call transcripts are ephemeral (cleared when the daemon stops)
 - Use environment variables, never hardcode credentials
+- WhatsApp session credentials live in the state directory, outside any project
 
 ### Capability attestation
 
-This repo ships a [smithmark](https://github.com/smithmark) capability manifest, `smithmark.yaml`, at the repo root. It is a "trust as code" declaration of everything this server touches outside its own process: the network hosts it egresses to (Twilio, Telnyx, OpenAI, WhatsApp/Baileys infrastructure, and, transitively, api.anthropic.com via the spawned `claude` subprocess), the filesystem paths it reads/writes (Baileys auth state, spawn debug logs), the binaries it executes (`claude`, `tailscale`, `which`, `open`, `sudo`), the environment variables it reads, and the secret types it handles (Twilio, Telnyx, and OpenAI API keys).
+This repo ships a [smithmark](https://github.com/smithmark) capability manifest, `smithmark.yaml`, at the repo root. It is a "trust as code" declaration of everything this server touches outside its own process: the network hosts it egresses to (Twilio, Telnyx, OpenAI, WhatsApp/Baileys infrastructure, and, transitively, api.anthropic.com via the spawned `claude` subprocess), the filesystem paths it reads/writes (the state directory holding Baileys auth state and the daemon control token, plus spawn debug logs), the binaries it executes (`claude`, `tailscale`, `which`, and the runtime itself to start the daemon), the environment variables it reads, and the secret types it handles (Twilio, Telnyx, and OpenAI API keys).
 
 On every GitHub release, `.github/workflows/smithmark-attest.yml` produces a **keyless** Sigstore attestation over the published npm tarball: GitHub's OIDC token is exchanged for a short-lived Fulcio signing certificate, the attestation is signed with it, and the signature is recorded in the public Rekor transparency log. There are no signing keys and no secrets involved. The resulting `smithmark-attestation.sigstore.json` is attached to the GitHub release.
 
@@ -708,12 +780,19 @@ bun run baileys:pair
 Once paired, the session is saved and the MCP server connects automatically.
 
 #### "Baileys configured but no session found"
-Run `bun run baileys:pair` to pair your WhatsApp first, then restart Claude Code.
+Run `bun run baileys:pair` to pair your WhatsApp first, then `better-call-claude --stop`
+so the daemon restarts and picks up the new session.
+
+> **Upgrading from 3.1.x or earlier?** Sessions used to be written to
+> `./data/baileys-auth` relative to whichever project Claude Code was opened in.
+> On first run the daemon copies the first such session it finds into the state
+> directory and leaves the original alone, so pairing carries over.
 
 #### WhatsApp logged out
 Delete the auth directory and re-pair:
 ```bash
-rm -rf data/baileys-auth
+better-call-claude --stop
+rm -rf ~/.better-call-claude/baileys-auth
 bun run baileys:pair
 ```
 

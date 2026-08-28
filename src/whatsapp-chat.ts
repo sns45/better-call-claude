@@ -2,7 +2,7 @@
  * WhatsApp Chat Manager
  * Manages always-on WhatsApp chat with persistent history and session tracking.
  * Each message spawns a fresh Claude process with the full conversation history.
- * Context persists forever — only a phone call resets it.
+ * Context persists forever; only a phone call resets it.
  */
 
 import type { TaskExecutor } from "./task-executor.js";
@@ -23,19 +23,35 @@ export class WhatsAppChatManager {
   private apiBaseUrl: string;
   private workingDir: string;
   private maxHistory: number;
+  /** Bearer token the spawned session needs for the daemon's /api routes. */
+  private authToken: string;
 
   constructor(
     taskExecutor: TaskExecutor,
     apiBaseUrl: string,
     workingDir: string,
     maxHistory: number = 50,
+    authToken: string = "",
   ) {
     this.taskExecutor = taskExecutor;
     this.apiBaseUrl = apiBaseUrl;
     this.workingDir = workingDir;
-    this.maxHistory = maxHistory;
+    this.maxHistory = Number.isFinite(maxHistory) && maxHistory > 0 ? maxHistory : 50;
+    this.authToken = authToken;
     this.sessionId = crypto.randomUUID();
     console.error(`[WhatsAppChat] Initialized with session ${this.sessionId.slice(0, 8)}`);
+  }
+
+  /**
+   * Point future sessions at a different directory.
+   *
+   * The daemon runs from its own state directory, so it learns where the user
+   * is actually working from the Claude Code session that called a tool.
+   */
+  setWorkingDir(workingDir: string): void {
+    if (!workingDir || workingDir === this.workingDir) return;
+    this.workingDir = workingDir;
+    console.error(`[WhatsAppChat] Working directory set to ${workingDir}`);
   }
 
   /**
@@ -165,17 +181,17 @@ User: ${latestMessage}
 ## Instructions
 
 Respond to the user's latest message via WhatsApp. Use the endpoint below to send your response.
-Keep responses concise — this is a chat conversation, not a report.
+Keep responses concise: this is a chat conversation, not a report.
 
 ### Send WhatsApp message:
 \`\`\`bash
 curl -s -X POST ${this.apiBaseUrl}/api/whatsapp \\
   -H "Content-Type: application/json" \\
-  -d '{"message": "YOUR RESPONSE HERE"}'
+${this.authToken ? `  -H "Authorization: Bearer ${this.authToken}" \\\n` : ""}  -d '{"message": "YOUR RESPONSE HERE"}'
 \`\`\`
 
 You can send multiple messages if needed (for long responses, break them up).
-You can also execute code, create files, etc. — you have full Claude Code capabilities.
+You can also execute code, create files, etc. You have full Claude Code capabilities.
 Work in directory: ${this.workingDir}
 
 IMPORTANT: Always append a session footer to your LAST message:
@@ -184,7 +200,7 @@ IMPORTANT: Always append a session footer to your LAST message:
 Session: ${this.sessionId} | Resume: claude --resume ${this.sessionId}
 \`\`\`
 
-Do NOT use /api/ask, /api/say, or /api/complete — those are for voice calls only.
+Do NOT use /api/ask, /api/say, or /api/complete; those are for voice calls only.
 `.trim();
   }
 

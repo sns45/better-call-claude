@@ -27,7 +27,8 @@ export interface PendingWhatsAppWait {
 }
 
 export function createPhoneAPI(
-  phoneCallManager: PhoneCallManager,
+  /** Null when no phone provider is configured (e.g. Baileys-only mode). */
+  phoneCallManager: PhoneCallManager | null,
   conversationManager: ConversationManager,
   config: PhoneAPIConfig,
   getPublicUrl: () => string,
@@ -38,6 +39,16 @@ export function createPhoneAPI(
   const api = new Hono();
   const pendingQuestions = new Map<string, PendingQuestion>();
   const pendingWhatsAppWaits = new Map<string, PendingWhatsAppWait>();
+
+  /**
+   * Voice routes are only usable with a phone provider configured. Without this
+   * guard a Baileys-only setup answered every voice call with an opaque
+   * "Cannot read properties of null" from deep inside the handler.
+   */
+  const VOICE_UNAVAILABLE = {
+    success: false,
+    error: "Voice calling is not configured (no phone provider credentials)",
+  } as const;
 
   /**
    * POST /api/ask/:conversationId
@@ -51,6 +62,10 @@ export function createPhoneAPI(
     const publicUrl = getPublicUrl();
 
     console.error(`[PhoneAPI] Ask: ${message}`);
+
+    if (!phoneCallManager) {
+      return c.json({ ...VOICE_UNAVAILABLE, response: "[voice not configured - use defaults]", userOnCall: false }, 503);
+    }
 
     const conversation = conversationManager.getConversation(conversationId);
 
@@ -108,6 +123,10 @@ export function createPhoneAPI(
 
     console.error(`[PhoneAPI] Say: ${message}`);
 
+    if (!phoneCallManager) {
+      return c.json(VOICE_UNAVAILABLE, 503);
+    }
+
     const conversation = conversationManager.getConversation(conversationId);
 
     if (!conversation || conversation.state === "ended") {
@@ -145,6 +164,11 @@ export function createPhoneAPI(
     // Record the completion summary for future follow-ups
     if (taskExecutor) {
       taskExecutor.recordCompletion(conversationId, summary);
+    }
+
+    if (!phoneCallManager) {
+      // Nothing to speak or call back on, but the summary is still recorded.
+      return c.json({ delivered: "recorded", reason: "voice not configured" });
     }
 
     const conversation = conversationManager.getConversation(conversationId);
@@ -206,23 +230,38 @@ export function createPhoneAPI(
 
     console.error(`[PhoneAPI] Initiating call: ${message}`);
 
+    if (!phoneCallManager) {
+      return c.json(VOICE_UNAVAILABLE, 503);
+    }
+
     const conversationId = crypto.randomUUID();
 
-    // Create conversation record BEFORE initiating call to track the conversation
+    // Create conversation record BEFORE initiating the call so the status
+    // webhook has something to attach to if it beats the API response.
     conversationManager.createConversation(
       conversationId,
       ChannelType.VOICE,
       ConversationDirection.OUTBOUND,
-      "", // Provider ID will be updated when call is initiated
+      "",
       { to: config.userPhoneNumber }
     );
 
-    await phoneCallManager.initiateCall(
-      config.userPhoneNumber,
-      message,
-      `${publicUrl}/webhook/${config.phoneProvider}/status/${conversationId}`,
-      `${publicUrl}/webhook/${config.phoneProvider}/gather/${conversationId}`
-    );
+    try {
+      const providerCallId = await phoneCallManager.initiateCall(
+        config.userPhoneNumber,
+        message,
+        `${publicUrl}/webhook/${config.phoneProvider}/status/${conversationId}`,
+        `${publicUrl}/webhook/${config.phoneProvider}/gather/${conversationId}`
+      );
+      // Without this the conversation keeps an empty provider id and every
+      // later speak/hangup on it silently targets nothing.
+      conversationManager.setProviderConversationId(conversationId, providerCallId);
+      conversationManager.addMessage(conversationId, "assistant", message);
+    } catch (error) {
+      conversationManager.updateState(conversationId, ConversationState.ENDED);
+      console.error(`[PhoneAPI] Call failed: ${error}`);
+      return c.json({ success: false, error: String(error) }, 500);
+    }
 
     return c.json({ conversationId });
   });

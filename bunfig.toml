@@ -1,0 +1,8 @@
+# Scope `bun test` to this project's suite.
+#
+# `servers/` is a vendored checkout of the upstream MCP servers repo (gitignored)
+# and `todo-app/` is scratch output from a demo task. Without a root, bun's path
+# filter matches any directory containing "tests", including servers/**/__tests__,
+# and reports their failures as ours.
+[test]
+root = "./tests"

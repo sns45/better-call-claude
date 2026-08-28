@@ -14,6 +14,7 @@ function createMockSocket() {
     ev: {
       on: (event: string, handler: (...args: any[]) => void) => ev.on(event, handler),
       off: (event: string, handler: (...args: any[]) => void) => ev.off(event, handler),
+      removeAllListeners: (event: string) => ev.removeAllListeners(event),
       emit: (event: string, ...args: any[]) => ev.emit(event, ...args),
     },
     sendMessage: mock(() => Promise.resolve({ key: { id: "sent-msg-123" } })),
@@ -216,7 +217,7 @@ describe("BaileysClient", () => {
   });
 
   describe("disconnect", () => {
-    it("sets connected to false and nulls socket", () => {
+    it("sets connected to false, ends and nulls the socket", () => {
       const client = new BaileysClient("/tmp/auth-dir");
       const mockSocket = createMockSocket();
       (client as any).socket = mockSocket;
@@ -226,6 +227,7 @@ describe("BaileysClient", () => {
 
       expect(client.isConnected()).toBe(false);
       expect(mockSocket.end).toHaveBeenCalled();
+      expect((client as any).socket).toBeNull();
     });
   });
 });

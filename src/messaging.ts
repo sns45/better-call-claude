@@ -10,6 +10,10 @@ export interface MessagingConfig {
   phoneAuthToken: string;
   phoneNumber: string;
   whatsappNumber?: string;  // Separate WhatsApp number (e.g., Twilio Sandbox)
+  /** Country code applied to bare national numbers. Defaults to "1" (US). */
+  defaultCountryCode?: string;
+  /** Telnyx messaging profile id, required for Telnyx WhatsApp sends. */
+  telnyxMessagingProfileId?: string;
 }
 
 export interface InboundMessageData {
@@ -19,6 +23,17 @@ export interface InboundMessageData {
   to: string;
   content: string;
   timestamp?: Date;
+}
+
+/** Shape of the Telnyx `POST /v2/messages` success body we rely on. */
+interface TelnyxMessageResponse {
+  data?: { id?: string };
+}
+
+/** Shape of the Twilio Messages API success body we rely on. */
+interface TwilioMessageResponse {
+  sid?: string;
+  status?: string;
 }
 
 export interface MessageStatusData {
@@ -41,24 +56,48 @@ export class MessagingManager {
   }
 
   /**
-   * Normalize phone number to E.164 format (+1XXXXXXXXXX)
+   * Normalize a phone number to E.164 (+<country><subscriber>).
+   *
+   * The previous implementation assumed every number without a "+" was American
+   * and unconditionally prefixed "+1", which corrupted any international number
+   * (e.g. 919876543210 became +1919876543210). Only a bare national-length
+   * number gets a default country code now, and that code is configurable.
    */
   private normalizePhoneNumber(phone: string): string {
-    // Remove all non-digit characters except leading +
-    let cleaned = phone.replace(/[^\d+]/g, "");
+    // Strip formatting, and any "whatsapp:" scheme prefix, keeping a leading +.
+    const stripped = phone.trim().replace(/^whatsapp:/i, "");
+    let digits = stripped.replace(/[^\d+]/g, "");
 
-    // If it doesn't start with +, assume US number and add +1
-    if (!cleaned.startsWith("+")) {
-      // Remove leading 1 if present (e.g., 1234567890 -> 234567890)
-      if (cleaned.startsWith("1") && cleaned.length === 11) {
-        cleaned = cleaned.substring(1);
-      }
-      // Add +1 for US numbers
-      cleaned = "+1" + cleaned;
+    // Already E.164, so keep exactly what the caller gave us.
+    if (digits.startsWith("+")) {
+      const normalized = "+" + digits.slice(1).replace(/\D/g, "");
+      this.logNormalization(phone, normalized);
+      return normalized;
     }
 
-    console.error(`[Messaging] Normalized phone: ${phone} -> ${cleaned}`);
-    return cleaned;
+    // "00" is the international access prefix used across most of the world.
+    if (digits.startsWith("00")) {
+      const normalized = "+" + digits.slice(2);
+      this.logNormalization(phone, normalized);
+      return normalized;
+    }
+
+    const country = (this.config.defaultCountryCode || "1").replace(/\D/g, "");
+
+    // A number long enough to already carry a country code is left intact;
+    // only a bare national number gets the default country code prefixed.
+    const NATIONAL_MAX_LENGTH = 10;
+    const normalized =
+      digits.length > NATIONAL_MAX_LENGTH ? `+${digits}` : `+${country}${digits}`;
+
+    this.logNormalization(phone, normalized);
+    return normalized;
+  }
+
+  private logNormalization(input: string, output: string): void {
+    if (input !== output) {
+      console.error(`[Messaging] Normalized phone: ${input} -> ${output}`);
+    }
   }
 
   /**
@@ -96,8 +135,11 @@ export class MessagingManager {
       throw new Error(`Telnyx SMS failed: ${error}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as TelnyxMessageResponse;
     const messageId = data.data?.id;
+    if (!messageId) {
+      throw new Error("Telnyx SMS response did not include a message id");
+    }
     console.error(`[Messaging] Telnyx SMS sent: ${messageId}`);
     return messageId;
   }
@@ -139,7 +181,10 @@ export class MessagingManager {
       throw new Error(`Twilio SMS failed: ${errorDetail}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as TwilioMessageResponse;
+    if (!data.sid) {
+      throw new Error("Twilio SMS response did not include a message SID");
+    }
     console.error(`[Messaging] Twilio SMS sent: ${data.sid}, status: ${data.status}`);
     return data.sid;
   }
@@ -169,7 +214,7 @@ export class MessagingManager {
       throw new Error("Baileys client not initialized");
     }
 
-    // Retry with backoff — Baileys WebSocket may temporarily disconnect
+    // Retry with backoff; the Baileys WebSocket may temporarily disconnect
     const maxRetries = 3;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
@@ -203,8 +248,11 @@ export class MessagingManager {
         from: this.config.phoneNumber,
         to,
         text: message,
-        type: "whatsapp", // Telnyx uses messaging profile for WhatsApp
-        messaging_profile_id: this.config.phoneAccountSid, // Use account SID as messaging profile
+        type: "whatsapp",
+        // A messaging profile id is a distinct credential from the account SID;
+        // fall back to the SID only for older configs that reused it.
+        messaging_profile_id:
+          this.config.telnyxMessagingProfileId || this.config.phoneAccountSid,
       }),
     });
 
@@ -213,8 +261,11 @@ export class MessagingManager {
       throw new Error(`Telnyx WhatsApp failed: ${error}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as TelnyxMessageResponse;
     const messageId = data.data?.id;
+    if (!messageId) {
+      throw new Error("Telnyx WhatsApp response did not include a message id");
+    }
     console.error(`[Messaging] Telnyx WhatsApp sent: ${messageId}`);
     return messageId;
   }
@@ -258,7 +309,10 @@ export class MessagingManager {
       throw new Error(`Twilio WhatsApp failed: ${error}`);
     }
 
-    const data = await response.json();
+    const data = (await response.json()) as TwilioMessageResponse;
+    if (!data.sid) {
+      throw new Error("Twilio WhatsApp response did not include a message SID");
+    }
     console.error(`[Messaging] Twilio WhatsApp sent: ${data.sid}`);
     return data.sid;
   }

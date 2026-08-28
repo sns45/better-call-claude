@@ -5,7 +5,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "timeout_ms": { "type": "number", "description": "How long to wait for an incoming call (default: 5000ms)" }
+          "timeout_ms": {
+            "type": "number",
+            "description": "How long to wait for an incoming call (default: 5000ms)"
+          }
         }
       }
     },
@@ -14,9 +17,14 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "message": { "type": "string", "description": "The message to speak when the user answers" }
+          "message": {
+            "type": "string",
+            "description": "The message to speak when the user answers"
+          }
         },
-        "required": ["message"]
+        "required": [
+          "message"
+        ]
       }
     },
     {
@@ -24,10 +32,19 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "conversation_id": { "type": "string", "description": "The ID of the active call conversation" },
-          "message": { "type": "string", "description": "The message to speak to the user" }
+          "conversation_id": {
+            "type": "string",
+            "description": "The ID of the active call conversation"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message to speak to the user"
+          }
         },
-        "required": ["conversation_id", "message"]
+        "required": [
+          "conversation_id",
+          "message"
+        ]
       }
     },
     {
@@ -35,10 +52,19 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "conversation_id": { "type": "string", "description": "The ID of the active call conversation" },
-          "message": { "type": "string", "description": "The message to speak" }
+          "conversation_id": {
+            "type": "string",
+            "description": "The ID of the active call conversation"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message to speak"
+          }
         },
-        "required": ["conversation_id", "message"]
+        "required": [
+          "conversation_id",
+          "message"
+        ]
       }
     },
     {
@@ -46,10 +72,18 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "conversation_id": { "type": "string", "description": "The ID of the call conversation to end" },
-          "message": { "type": "string", "description": "Optional closing message before hanging up" }
+          "conversation_id": {
+            "type": "string",
+            "description": "The ID of the call conversation to end"
+          },
+          "message": {
+            "type": "string",
+            "description": "Optional closing message before hanging up"
+          }
         },
-        "required": ["conversation_id"]
+        "required": [
+          "conversation_id"
+        ]
       }
     },
     {
@@ -57,8 +91,19 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "channel": { "type": "string", "enum": ["sms", "whatsapp", "any"], "description": "Which channel to check for messages (default: any)" },
-          "timeout_ms": { "type": "number", "description": "How long to wait for an incoming message (default: 5000ms)" }
+          "channel": {
+            "type": "string",
+            "enum": [
+              "sms",
+              "whatsapp",
+              "any"
+            ],
+            "description": "Which channel to check for messages (default: any)"
+          },
+          "timeout_ms": {
+            "type": "number",
+            "description": "How long to wait for an incoming message (default: 5000ms)"
+          }
         }
       }
     },
@@ -67,11 +112,22 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "message": { "type": "string", "description": "The message to send" },
-          "wait_for_reply": { "type": "boolean", "description": "Wait for user to reply (default: true)" },
-          "timeout_ms": { "type": "number", "description": "How long to wait for a reply (default: 180000ms / 3 minutes)" }
+          "message": {
+            "type": "string",
+            "description": "The message to send"
+          },
+          "wait_for_reply": {
+            "type": "boolean",
+            "description": "Wait for user to reply (default: true)"
+          },
+          "timeout_ms": {
+            "type": "number",
+            "description": "How long to wait for a reply (default: 180000ms / 3 minutes)"
+          }
         },
-        "required": ["message"]
+        "required": [
+          "message"
+        ]
       }
     },
     {
@@ -79,11 +135,22 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "message": { "type": "string", "description": "The message to send" },
-          "wait_for_reply": { "type": "boolean", "description": "Wait for user to reply (default: true)" },
-          "timeout_ms": { "type": "number", "description": "How long to wait for a reply (default: 180000ms / 3 minutes)" }
+          "message": {
+            "type": "string",
+            "description": "The message to send"
+          },
+          "wait_for_reply": {
+            "type": "boolean",
+            "description": "Wait for user to reply (default: true)"
+          },
+          "timeout_ms": {
+            "type": "number",
+            "description": "How long to wait for a reply (default: 180000ms / 3 minutes)"
+          }
         },
-        "required": ["message"]
+        "required": [
+          "message"
+        ]
       }
     },
     {
@@ -91,12 +158,27 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "conversation_id": { "type": "string", "description": "The ID of the conversation to reply to" },
-          "message": { "type": "string", "description": "The message to send" },
-          "wait_for_reply": { "type": "boolean", "description": "Wait for user to reply (default: true)" },
-          "timeout_ms": { "type": "number", "description": "How long to wait for a reply" }
+          "conversation_id": {
+            "type": "string",
+            "description": "The ID of the conversation to reply to"
+          },
+          "message": {
+            "type": "string",
+            "description": "The message to send"
+          },
+          "wait_for_reply": {
+            "type": "boolean",
+            "description": "Wait for user to reply (default: true)"
+          },
+          "timeout_ms": {
+            "type": "number",
+            "description": "How long to wait for a reply"
+          }
         },
-        "required": ["conversation_id", "message"]
+        "required": [
+          "conversation_id",
+          "message"
+        ]
       }
     },
     {
@@ -104,9 +186,29 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "conversation_id": { "type": "string", "description": "The ID of the conversation" }
+          "conversation_id": {
+            "type": "string",
+            "description": "The ID of the conversation"
+          }
         },
-        "required": ["conversation_id"]
+        "required": [
+          "conversation_id"
+        ]
+      }
+    },
+    {
+      "name": "get_call_status",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "description": "The ID of the conversation"
+          }
+        },
+        "required": [
+          "conversation_id"
+        ]
       }
     }
   ]

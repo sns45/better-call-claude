@@ -1,20 +1,39 @@
 /**
  * Transport Layer - Tailscale Funnel
- * Provides public URLs via Tailscale Funnel (free, unlimited tunnels)
- * Includes guided setup when prerequisites are missing
+ * Provides public URLs via Tailscale Funnel (free, unlimited tunnels).
+ *
+ * Tailscale is entirely optional. When it is missing, logged out, or Funnel is
+ * not permitted, start() throws a descriptive error and the daemon falls back to
+ * localhost. WhatsApp over Baileys keeps working; only provider webhooks stop.
+ *
+ * This runs inside a background daemon, so it is strictly NON-INTERACTIVE: it
+ * never launches `tailscale up`, never opens the Tailscale app, and never waits
+ * on a browser login. It prints what to run and gets out of the way.
  */
 
-import { exec, spawn } from "child_process";
+import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
-interface TailscaleStatus {
+/** Candidate locations for the CLI when it isn't on PATH. */
+const TAILSCALE_PATHS = [
+  "/usr/local/bin/tailscale",
+  "/opt/homebrew/bin/tailscale",
+  "/usr/bin/tailscale",
+  "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+];
+
+/** Every Tailscale invocation is capped so a hung CLI can't stall startup. */
+const CLI_TIMEOUT_MS = 10_000;
+
+export interface TailscaleStatus {
   installed: boolean;
   running: boolean;
   authenticated: boolean;
   funnelEnabled: boolean;
   hostname?: string;
+  binary?: string;
   error?: string;
 }
 
@@ -26,44 +45,39 @@ export class TransportManager {
   private publicUrl: string = "";
   private hostname: string = "";
   private port: number = 0;
+  /** Resolved CLI path. Bare "tailscale" is never assumed to be on PATH. */
+  private binary: string = "";
 
   async start(port: number): Promise<string> {
     console.error("[Tailscale] Checking setup...");
 
-    // Check all prerequisites and provide guidance
     const status = await this.checkTailscaleStatus();
 
     if (!status.installed) {
-      await this.guidedInstall();
-      throw new Error("Tailscale installation required - see instructions above");
+      this.printInstallInstructions();
+      throw new Error("Tailscale is not installed");
     }
 
+    this.binary = status.binary || "tailscale";
+
     if (!status.running) {
-      console.error("[Tailscale] Tailscale daemon not running, attempting to start...");
-      await this.startTailscaleDaemon();
+      this.printDaemonInstructions();
+      throw new Error("Tailscale daemon is not running");
     }
 
     if (!status.authenticated) {
-      console.error("[Tailscale] Not authenticated, starting login...");
-      await this.authenticate();
-      // Re-check status after auth
-      const newStatus = await this.checkTailscaleStatus();
-      if (!newStatus.authenticated) {
-        throw new Error("Tailscale authentication required - please complete the login in your browser");
-      }
+      console.error("[Tailscale] Not logged in. Run: tailscale up");
+      throw new Error("Tailscale is not logged in");
     }
 
-    // Get hostname
-    this.hostname = status.hostname || await this.getHostname();
+    this.hostname = status.hostname || (await this.getHostname());
     console.error(`[Tailscale] Hostname: ${this.hostname}`);
 
-    // Check if funnel is enabled
     if (!status.funnelEnabled) {
       this.printFunnelInstructions();
-      throw new Error("Tailscale Funnel not enabled - see instructions above");
+      throw new Error("Tailscale Funnel is not enabled on this tailnet");
     }
 
-    // Start funnel
     this.port = port;
     console.error("[Tailscale] Starting Funnel...");
     await this.enableFunnel(port);
@@ -73,7 +87,37 @@ export class TransportManager {
     return this.publicUrl;
   }
 
-  private async checkTailscaleStatus(): Promise<TailscaleStatus> {
+  /** Run the Tailscale CLI without a shell, with a hard timeout. */
+  private async run(args: string[], binary?: string): Promise<{ stdout: string; stderr: string }> {
+    return execFileAsync(binary || this.binary || "tailscale", args, {
+      timeout: CLI_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+  }
+
+  /** Locate the CLI, returning its path or null when it isn't installed. */
+  private async findBinary(): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync("which", ["tailscale"], { timeout: CLI_TIMEOUT_MS });
+      const found = stdout.trim().split("\n")[0];
+      if (found) return found;
+    } catch {
+      // Not on PATH, so check the usual install locations.
+    }
+
+    for (const candidate of TAILSCALE_PATHS) {
+      try {
+        await execFileAsync(candidate, ["version"], { timeout: CLI_TIMEOUT_MS });
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+
+    return null;
+  }
+
+  async checkTailscaleStatus(): Promise<TailscaleStatus> {
     const status: TailscaleStatus = {
       installed: false,
       running: false,
@@ -81,188 +125,84 @@ export class TransportManager {
       funnelEnabled: false,
     };
 
-    // Check if tailscale is installed
-    try {
-      await execAsync("which tailscale");
-      status.installed = true;
-    } catch {
-      // Try common installation paths
-      const paths = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/usr/bin/tailscale"];
-      for (const path of paths) {
-        try {
-          await execAsync(`${path} version`);
-          status.installed = true;
-          break;
-        } catch {
-          continue;
-        }
-      }
-      if (!status.installed) {
-        return status;
-      }
-    }
+    const binary = await this.findBinary();
+    if (!binary) return status;
 
-    // Check if tailscale is running and get status
+    status.installed = true;
+    status.binary = binary;
+
     try {
-      const { stdout } = await execAsync("tailscale status --json");
+      const { stdout } = await this.run(["status", "--json"], binary);
       const tsStatus = JSON.parse(stdout);
 
       status.running = true;
       status.authenticated = tsStatus.BackendState === "Running";
       status.hostname = tsStatus.Self?.DNSName?.replace(/\.$/, "");
-
-      // Check funnel capability
-      if (status.authenticated) {
-        try {
-          const { stdout: funnelOut } = await execAsync("tailscale funnel status 2>&1");
-          // If we get output without "error" or "not enabled", funnel is available
-          status.funnelEnabled = !funnelOut.toLowerCase().includes("not enabled") &&
-                                  !funnelOut.toLowerCase().includes("funnel is not available") &&
-                                  !funnelOut.toLowerCase().includes("policy does not allow");
-        } catch (e) {
-          const errorMsg = e instanceof Error ? e.message : String(e);
-          // Parse error to determine if it's a policy issue
-          if (errorMsg.includes("policy") || errorMsg.includes("not enabled") || errorMsg.includes("not available")) {
-            status.funnelEnabled = false;
-          } else {
-            // Other errors might mean funnel is enabled but no active funnels
-            status.funnelEnabled = true;
-          }
-        }
-      }
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : String(e);
 
-      if (errorMsg.includes("not running") || errorMsg.includes("connection refused")) {
-        status.running = false;
-      } else if (errorMsg.includes("NeedsLogin") || errorMsg.includes("Logged out")) {
+      if (errorMsg.includes("NeedsLogin") || errorMsg.includes("Logged out")) {
         status.running = true;
         status.authenticated = false;
       } else {
+        // Anything else (daemon down, connection refused, timeout) means we
+        // cannot talk to tailscaled.
+        status.running = false;
         status.error = errorMsg;
       }
+      return status;
+    }
+
+    if (status.authenticated) {
+      status.funnelEnabled = await this.checkFunnelAllowed(binary);
     }
 
     return status;
   }
 
-  private async guidedInstall(): Promise<void> {
+  /** Whether the tailnet policy permits Funnel for this node. */
+  private async checkFunnelAllowed(binary: string): Promise<boolean> {
+    const disallowed = ["not enabled", "funnel is not available", "policy does not allow"];
+    try {
+      const { stdout, stderr } = await this.run(["funnel", "status"], binary);
+      const output = (stdout + stderr).toLowerCase();
+      return !disallowed.some((needle) => output.includes(needle));
+    } catch (e) {
+      const message = (e instanceof Error ? e.message : String(e)).toLowerCase();
+      // "no serve config" style errors mean Funnel is allowed but idle.
+      return !disallowed.some((needle) => message.includes(needle));
+    }
+  }
+
+  private printInstallInstructions(): void {
     const platform = process.platform;
-
-    console.error("\n" + "=".repeat(60));
-    console.error("  TAILSCALE INSTALLATION REQUIRED");
-    console.error("=".repeat(60));
-    console.error("\nTailscale provides free, stable public URLs for webhooks.\n");
-
+    console.error("[Tailscale] Not installed, so provider webhooks will be unavailable.");
     if (platform === "darwin") {
-      console.error("Install on macOS:");
-      console.error("  brew install tailscale");
-      console.error("\nOr download from: https://tailscale.com/download/mac");
+      console.error("[Tailscale]   brew install tailscale   (or https://tailscale.com/download/mac)");
     } else if (platform === "linux") {
-      console.error("Install on Linux:");
-      console.error("  curl -fsSL https://tailscale.com/install.sh | sh");
-      console.error("\nOr see: https://tailscale.com/download/linux");
+      console.error("[Tailscale]   curl -fsSL https://tailscale.com/install.sh | sh");
     } else if (platform === "win32") {
-      console.error("Install on Windows:");
-      console.error("  Download from: https://tailscale.com/download/windows");
+      console.error("[Tailscale]   https://tailscale.com/download/windows");
     } else {
-      console.error("Download Tailscale from: https://tailscale.com/download");
+      console.error("[Tailscale]   https://tailscale.com/download");
     }
-
-    console.error("\nAfter installation, restart this server.");
-    console.error("=".repeat(60) + "\n");
+    console.error("[Tailscale] Or set BETTERCALLCLAUDE_PUBLIC_URL to a tunnel you already run.");
   }
 
-  private async startTailscaleDaemon(): Promise<void> {
-    const platform = process.platform;
-
-    try {
-      if (platform === "darwin") {
-        // On macOS, open the Tailscale app
-        console.error("[Tailscale] Opening Tailscale app...");
-        await execAsync("open -a Tailscale");
-        // Wait for daemon to start
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      } else if (platform === "linux") {
-        console.error("[Tailscale] Starting tailscaled service...");
-        await execAsync("sudo systemctl start tailscaled");
-      }
-    } catch (e) {
-      console.error("[Tailscale] Could not auto-start daemon.");
-      console.error("  macOS: Open the Tailscale app from Applications");
-      console.error("  Linux: sudo systemctl start tailscaled");
-    }
-  }
-
-  private async authenticate(): Promise<void> {
-    console.error("\n" + "=".repeat(60));
-    console.error("  TAILSCALE AUTHENTICATION");
-    console.error("=".repeat(60));
-    console.error("\nOpening browser for Tailscale login...\n");
-
-    try {
-      // tailscale up will open browser for authentication
-      const child = spawn("tailscale", ["up"], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-
-      // Capture output for any auth URLs
-      child.stdout?.on("data", (data) => {
-        const output = data.toString();
-        console.error(output);
-      });
-
-      child.stderr?.on("data", (data) => {
-        const output = data.toString();
-        if (output.includes("https://")) {
-          console.error("\nPlease visit this URL to authenticate:");
-          console.error(output);
-        }
-      });
-
-      // Wait for auth to complete (with timeout)
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          child.kill();
-          reject(new Error("Authentication timeout - please run 'tailscale up' manually"));
-        }, 120000); // 2 minute timeout
-
-        child.on("close", (code) => {
-          clearTimeout(timeout);
-          if (code === 0) {
-            console.error("[Tailscale] Authentication successful!");
-            resolve();
-          } else {
-            reject(new Error(`Authentication failed with code ${code}`));
-          }
-        });
-      });
-    } catch (e) {
-      console.error("\n[Tailscale] Please authenticate manually:");
-      console.error("  Run: tailscale up");
-      throw e;
+  private printDaemonInstructions(): void {
+    console.error("[Tailscale] Installed but the daemon is not reachable.");
+    if (process.platform === "darwin") {
+      console.error("[Tailscale]   Open the Tailscale app, or: sudo tailscaled install-system-daemon");
+    } else if (process.platform === "linux") {
+      console.error("[Tailscale]   sudo systemctl start tailscaled");
     }
   }
 
   private printFunnelInstructions(): void {
-    console.error("\n" + "=".repeat(60));
-    console.error("  TAILSCALE FUNNEL SETUP REQUIRED");
-    console.error("=".repeat(60));
-    console.error("\nFunnel needs to be enabled in your Tailscale admin console.");
-    console.error("\n1. Go to: https://login.tailscale.com/admin/acls");
-    console.error("\n2. Add this to your ACL policy (in the JSON editor):");
-    console.error(`
-   "nodeAttrs": [
-     {
-       "target": ["autogroup:member"],
-       "attr": ["funnel"]
-     }
-   ]
-`);
-    console.error("3. Save the policy and restart this server.");
-    console.error("\nAlternatively, use the policy file template at:");
-    console.error("  https://tailscale.com/kb/1223/funnel#prerequisites");
-    console.error("=".repeat(60) + "\n");
+    console.error("[Tailscale] Funnel is not enabled for this tailnet.");
+    console.error("[Tailscale]   1. https://login.tailscale.com/admin/acls");
+    console.error('[Tailscale]   2. Add: "nodeAttrs": [{ "target": ["autogroup:member"], "attr": ["funnel"] }]');
+    console.error("[Tailscale]   3. Save, then restart the daemon.");
   }
 
   private async getHostname(): Promise<string> {
@@ -272,7 +212,7 @@ export class TransportManager {
       return envHostname;
     }
 
-    const { stdout } = await execAsync("tailscale status --json");
+    const { stdout } = await this.run(["status", "--json"]);
     const status = JSON.parse(stdout);
     const hostname = status.Self?.DNSName?.replace(/\.$/, "");
 
@@ -288,7 +228,7 @@ export class TransportManager {
    */
   private async getServeConfig(): Promise<Record<string, any> | null> {
     try {
-      const { stdout } = await execAsync("tailscale serve status --json 2>/dev/null");
+      const { stdout } = await this.run(["serve", "status", "--json"]);
       const config = JSON.parse(stdout);
       if (!config || Object.keys(config).length === 0) return null;
       return config;
@@ -297,66 +237,81 @@ export class TransportManager {
     }
   }
 
+  /** Write a serve config document to tailscaled via stdin. */
+  private async writeServeConfig(config: Record<string, any>): Promise<void> {
+    const configJson = JSON.stringify(config);
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(this.binary || "tailscale", ["serve", "--set-raw"], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error("tailscale serve --set-raw timed out"));
+      }, CLI_TIMEOUT_MS);
+
+      child.stderr?.on("data", (d) => {
+        stderr += d.toString();
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(`tailscale serve --set-raw failed (${code}): ${stderr}`));
+      });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.stdin?.write(configJson);
+      child.stdin?.end();
+    });
+  }
+
   /**
    * Set serve config by merging our /bcc path into existing config,
    * preserving other paths (e.g. /dc from dear-claude).
    */
   private async setMergedFunnelConfig(port: number): Promise<void> {
     const hostPort = `${this.hostname}:443`;
-    const existing = await this.getServeConfig() || {};
+    const existing = (await this.getServeConfig()) || {};
 
-    // Merge TCP
     const tcp = existing.TCP || {};
     tcp["443"] = { HTTPS: true };
 
-    // Merge Web handlers — preserve existing paths, add/update /bcc
+    // Preserve existing paths, add/update /bcc
     const web = existing.Web || {};
     const handlers = web[hostPort]?.Handlers || {};
     handlers["/bcc"] = { Proxy: `http://127.0.0.1:${port}` };
     web[hostPort] = { Handlers: handlers };
 
-    // Merge AllowFunnel
     const allowFunnel = existing.AllowFunnel || {};
     allowFunnel[hostPort] = true;
 
-    const merged = { ...existing, TCP: tcp, Web: web, AllowFunnel: allowFunnel };
-
-    // Write config atomically via stdin
-    const configJson = JSON.stringify(merged);
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn("tailscale", ["serve", "--set-raw"], {
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      let stderr = "";
-      child.stderr?.on("data", (d) => { stderr += d.toString(); });
-      child.on("close", (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`tailscale serve --set-raw failed (${code}): ${stderr}`));
-      });
-      child.on("error", reject);
-      child.stdin?.write(configJson);
-      child.stdin?.end();
-    });
+    await this.writeServeConfig({ ...existing, TCP: tcp, Web: web, AllowFunnel: allowFunnel });
   }
 
   private async enableFunnel(port: number): Promise<void> {
     try {
-      // Try merge-aware config first (preserves other paths like /dc)
+      // Merge-aware config first, so other tools' paths survive.
       try {
         await this.setMergedFunnelConfig(port);
-        console.error("[Tailscale Funnel] Config merged — /bcc path set, other paths preserved");
+        console.error("[Tailscale Funnel] Config merged: /bcc set, other paths preserved");
         return;
       } catch (mergeErr) {
-        // --set-raw may not be available on older Tailscale versions; fall back to CLI
         const msg = mergeErr instanceof Error ? mergeErr.message : String(mergeErr);
         console.error(`[Tailscale] Merge-aware config failed (${msg}), falling back to CLI...`);
       }
 
-      // Fallback: use --bg --set-path (may overwrite other paths on buggy versions)
-      const { stdout, stderr } = await execAsync(`tailscale funnel --bg --set-path=/bcc ${port} 2>&1`);
+      // Fallback for older Tailscale builds without --set-raw.
+      const { stdout, stderr } = await this.run([
+        "funnel",
+        "--bg",
+        "--set-path=/bcc",
+        String(port),
+      ]);
       const output = stdout + stderr;
 
-      if (output.includes("error") && !output.includes("Available on the internet")) {
+      if (output.toLowerCase().includes("error") && !output.includes("Available on the internet")) {
         throw new Error(output);
       }
 
@@ -377,39 +332,37 @@ export class TransportManager {
    * Remove only our /bcc path, preserving other paths (e.g. /dc).
    */
   async stop(): Promise<void> {
-    if (this.port) {
-      console.error("[Tailscale] Removing /bcc path...");
-      try {
-        const existing = await this.getServeConfig();
-        if (existing) {
-          const hostPort = `${this.hostname}:443`;
-          const handlers = existing.Web?.[hostPort]?.Handlers;
-          if (handlers && handlers["/bcc"]) {
-            delete handlers["/bcc"];
-            // If no handlers left, remove the entire Web entry
-            if (Object.keys(handlers).length === 0) {
-              delete existing.Web[hostPort];
-              if (Object.keys(existing.Web).length === 0) delete existing.Web;
-              delete existing.AllowFunnel?.[hostPort];
-              if (existing.AllowFunnel && Object.keys(existing.AllowFunnel).length === 0) delete existing.AllowFunnel;
-              delete existing.TCP?.["443"];
-              if (existing.TCP && Object.keys(existing.TCP).length === 0) delete existing.TCP;
-            }
-            // Write back
-            const configJson = JSON.stringify(existing);
-            await new Promise<void>((resolve) => {
-              const child = spawn("tailscale", ["serve", "--set-raw"], { stdio: ["pipe", "ignore", "ignore"] });
-              child.on("close", () => resolve());
-              child.stdin?.write(configJson);
-              child.stdin?.end();
-            });
+    if (!this.port) return;
+
+    console.error("[Tailscale] Removing /bcc path...");
+    try {
+      const existing = await this.getServeConfig();
+      const hostPort = `${this.hostname}:443`;
+      const handlers = existing?.Web?.[hostPort]?.Handlers;
+
+      if (existing && handlers && handlers["/bcc"]) {
+        delete handlers["/bcc"];
+
+        // Only tear down the shared bits when nothing else is served.
+        if (Object.keys(handlers).length === 0) {
+          delete existing.Web[hostPort];
+          if (Object.keys(existing.Web).length === 0) delete existing.Web;
+          if (existing.AllowFunnel) {
+            delete existing.AllowFunnel[hostPort];
+            if (Object.keys(existing.AllowFunnel).length === 0) delete existing.AllowFunnel;
+          }
+          if (existing.TCP) {
+            delete existing.TCP["443"];
+            if (Object.keys(existing.TCP).length === 0) delete existing.TCP;
           }
         }
-      } catch {
-        // Ignore errors on cleanup
+
+        await this.writeServeConfig(existing);
       }
-      this.port = 0;
+    } catch {
+      // Cleanup is best effort; never block shutdown on it.
     }
+    this.port = 0;
   }
 
   getPublicUrl(): string {
